@@ -6,8 +6,25 @@ from kenyastrivia.errors import ApiError
 from .models import User
 
 
+def body_of(request):
+    """The request body, which must be a JSON object."""
+    if not isinstance(request.data, dict):
+        raise ApiError("invalid_request", "Send a JSON object.", 400)
+    return request.data
+
+
+def text_field(data, name):
+    """A text field of the body; missing means empty. Anything other than text is refused."""
+    value = data.get(name)
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ApiError("invalid_request", f"{name} must be text.", 400)
+    return value
+
+
 def clean_email(value):
-    value = (value or "").strip().lower()
+    value = (value if isinstance(value, str) else "").strip().lower()
     try:
         validate_email(value)
     except DjangoValidationError:
@@ -16,7 +33,7 @@ def clean_email(value):
 
 
 def clean_username(value):
-    value = (value or "").strip()
+    value = (value if isinstance(value, str) else "").strip()
     if not value:
         raise ApiError("username_missing", "Choose a username.", 400)
     try:
@@ -24,14 +41,6 @@ def clean_username(value):
     except DjangoValidationError:
         raise ApiError("invalid_username", "Use 3 to 20 letters, numbers or underscores.", 400)
     return value
-
-
-def username_is_taken(value):
-    return User.objects.filter(username__iexact=value).exists()
-
-
-def email_is_registered(value):
-    return User.objects.filter(email__iexact=value).exists()
 
 
 def profile_data(user):

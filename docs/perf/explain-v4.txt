@@ -1,0 +1,73 @@
+EXPLAIN ANALYZE, v4 code, on 10000 matches and 100000 jobs
+
+=== login: the account for an email (v4: email__iexact)
+SELECT "users_user"."id", "users_user"."password", "users_user"."last_login", "users_user"."is_superuser", "users_user"."first_name", "users_user"."last_name", "users_user"."is_staff", "users_user"."is_active", "users_user"."date_joined", "users_user"."email", "users_user"."username", "users_user"."google_id" FROM "users_user" WHERE UPPER("users_user"."email"::text) = UPPER(Player4242@Example.com)
+
+Seq Scan on users_user  (cost=0.00..274.00 rows=50 width=580) (actual time=2.147..5.024 rows=1.00 loops=1)
+  Filter: (upper((email)::text) = 'PLAYER4242@EXAMPLE.COM'::text)
+  Rows Removed by Filter: 9999
+  Buffers: shared hit=124
+Planning:
+  Buffers: shared hit=143
+Planning Time: 5.888 ms
+Execution Time: 5.055 ms
+
+=== username check (v4: username__iexact)
+SELECT "users_user"."id", "users_user"."password", "users_user"."last_login", "users_user"."is_superuser", "users_user"."first_name", "users_user"."last_name", "users_user"."is_staff", "users_user"."is_active", "users_user"."date_joined", "users_user"."email", "users_user"."username", "users_user"."google_id" FROM "users_user" WHERE UPPER("users_user"."username"::text) = UPPER(PLAYER_4242)
+
+Seq Scan on users_user  (cost=0.00..274.00 rows=50 width=580) (actual time=1.471..4.815 rows=1.00 loops=1)
+  Filter: (upper((username)::text) = 'PLAYER_4242'::text)
+  Rows Removed by Filter: 9999
+  Buffers: shared hit=124
+Planning Time: 0.111 ms
+Execution Time: 4.831 ms
+
+=== worker: the oldest pending job
+SELECT "generations_generationjob"."id", "generations_generationjob"."match_id", "generations_generationjob"."round_number", "generations_generationjob"."status", "generations_generationjob"."created_at", "generations_generationjob"."queued_at", "generations_generationjob"."started_at", "generations_generationjob"."finished_at" FROM "generations_generationjob" WHERE "generations_generationjob"."status" = pending ORDER BY "generations_generationjob"."created_at" ASC LIMIT 1 FOR UPDATE SKIP LOCKED
+
+Limit  (cost=3300.10..3300.11 rows=1 width=73) (actual time=11.396..11.397 rows=1.00 loops=1)
+  Buffers: shared hit=2055
+  ->  LockRows  (cost=3300.10..3300.35 rows=20 width=73) (actual time=11.395..11.396 rows=1.00 loops=1)
+        Buffers: shared hit=2055
+        ->  Sort  (cost=3300.10..3300.15 rows=20 width=73) (actual time=11.231..11.232 rows=1.00 loops=1)
+              Sort Key: created_at
+              Sort Method: quicksort  Memory: 26kB
+              Buffers: shared hit=2053
+              ->  Seq Scan on generations_generationjob  (cost=0.00..3300.00 rows=20 width=73) (actual time=0.101..11.184 rows=20.00 loops=1)
+                    Filter: ((status)::text = 'pending'::text)
+                    Rows Removed by Filter: 99980
+                    Buffers: shared hit=2050
+Planning:
+  Buffers: shared hit=53
+Planning Time: 0.262 ms
+Execution Time: 11.431 ms
+
+=== cleanup: stale unfinished matches (v4: updated_at)
+SELECT "matches_match"."id", "matches_match"."user_id", "matches_match"."guest_id", "matches_match"."status", "matches_match"."winner_id", "matches_match"."is_draw", "matches_match"."created_at", "matches_match"."updated_at", "matches_match"."finished_at" FROM "matches_match" WHERE ("matches_match"."status" IN (setting_up, waiting_for_cards, in_progress, setup_failed, abandoned) AND "matches_match"."updated_at" < 2026-12-01 18:31:42.996026+00:00)
+
+Seq Scan on matches_match  (cost=0.00..419.50 rows=2894 width=82) (actual time=0.077..3.799 rows=2894.00 loops=1)
+  Filter: ((updated_at < '2026-12-01 18:31:42.996026+00'::timestamp with time zone) AND ((status)::text = ANY ('{setting_up,waiting_for_cards,in_progress,setup_failed,abandoned}'::text[])))
+  Rows Removed by Filter: 7106
+  Buffers: shared hit=232
+Planning:
+  Buffers: shared hit=66
+Planning Time: 0.218 ms
+Execution Time: 3.922 ms
+
+=== resume: recent unfinished matches (v4: updated_at)
+SELECT "matches_match"."id", "matches_match"."user_id", "matches_match"."guest_id", "matches_match"."status", "matches_match"."winner_id", "matches_match"."is_draw", "matches_match"."created_at", "matches_match"."updated_at", "matches_match"."finished_at" FROM "matches_match" WHERE ("matches_match"."status" IN (setting_up, in_progress) AND "matches_match"."updated_at" >= 2026-12-01 18:31:42.996026+00:00) ORDER BY "matches_match"."updated_at" DESC LIMIT 5
+
+Limit  (cost=382.01..382.01 rows=1 width=82) (actual time=2.083..2.084 rows=0.00 loops=1)
+  Buffers: shared hit=232
+  ->  Sort  (cost=382.01..382.01 rows=1 width=82) (actual time=2.082..2.082 rows=0.00 loops=1)
+        Sort Key: updated_at DESC
+        Sort Method: quicksort  Memory: 25kB
+        Buffers: shared hit=232
+        ->  Seq Scan on matches_match  (cost=0.00..382.00 rows=1 width=82) (actual time=2.076..2.076 rows=0.00 loops=1)
+              Filter: (((status)::text = ANY ('{setting_up,in_progress}'::text[])) AND (updated_at >= '2026-12-01 18:31:42.996026+00'::timestamp with time zone))
+              Rows Removed by Filter: 10000
+              Buffers: shared hit=232
+Planning:
+  Buffers: shared hit=5
+Planning Time: 0.188 ms
+Execution Time: 2.111 ms

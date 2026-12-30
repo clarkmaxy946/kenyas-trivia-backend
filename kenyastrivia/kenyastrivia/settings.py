@@ -10,14 +10,24 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
-from pathlib import Path
 import os
-from dotenv import load_dotenv
 from datetime import timedelta
+from pathlib import Path
+
+from django.core.exceptions import ImproperlyConfigured
+from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
-load_dotenv(BASE_DIR / '.env')
+# One env profile per place the server runs: .env (local, may have DEBUG on) by default,
+# or another file, e.g. ENV_FILE=.env.demo for a demo that phones on a real network reach.
+# Variables already set in the environment (docker-compose, CI) win over the file.
+load_dotenv(os.getenv('ENV_FILE') or BASE_DIR / '.env')
+
+
+def env_flag(name, default='False'):
+    return os.getenv(name, default).strip().lower() in ('1', 'true', 'yes')
+
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
@@ -26,9 +36,21 @@ load_dotenv(BASE_DIR / '.env')
 SECRET_KEY = os.environ['SECRET_KEY']
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = os.getenv('DEBUG', 'False').lower() in ('1', 'true', 'yes')
+DEBUG = env_flag('DEBUG')
 
-ALLOWED_HOSTS = [h.strip() for h in os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1,[::1],10.0.2.2').split(',') if h.strip()]
+ALLOWED_HOSTS = [
+    h.strip() for h in os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1,[::1],10.0.2.2').split(',') if h.strip()
+]
+
+# This machine only: the loopback names and the Android emulator's address for it.
+LOCAL_ONLY_HOSTS = {'localhost', '127.0.0.1', '[::1]', '::1', '10.0.2.2',}
+if DEBUG and not set(ALLOWED_HOSTS) <= LOCAL_ONLY_HOSTS:
+    # DEBUG shows stack traces and every URL (a moved admin path too) to whoever can connect.
+    raise ImproperlyConfigured(
+        'DEBUG is on while ALLOWED_HOSTS lets other machines in '
+        f'({", ".join(sorted(set(ALLOWED_HOSTS) - LOCAL_ONLY_HOSTS))}). '
+        'Use DEBUG=False whenever phones on a real network can reach the server.'
+    )
 
 
 # Application definition
@@ -50,10 +72,13 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',  # the admin's CSS and JS, with DEBUG off too
+    'kenyastrivia.middleware.RequestSizeLimitMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'kenyastrivia.middleware.AdminLoginGuardMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
@@ -89,6 +114,10 @@ DATABASES = {
         'PASSWORD': os.environ['DB_PASSWORD'],
         'HOST': os.getenv('DB_HOST', 'localhost'),
         'PORT': os.getenv('DB_PORT', '5432'),
+        # Keep each connection for a minute instead of opening one per request (measured:
+        # opening one costs about 75 ms on Windows), and check it is still alive before reuse.
+        'CONN_MAX_AGE': int(os.getenv('DB_CONN_MAX_AGE', '60')),
+        'CONN_HEALTH_CHECKS': True,
     }
 }
 
@@ -130,16 +159,49 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
 STATIC_URL = 'static/'
+# `collectstatic` copies the admin's files here; WhiteNoise serves them (no extra web server).
+# The folder is in the repository (staticfiles/.gitkeep), so it exists without settings creating it.
+STATIC_ROOT = BASE_DIR / 'staticfiles'
+STORAGES = {
+    'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
+    'staticfiles': {'BACKEND': 'whitenoise.storage.CompressedStaticFilesStorage'},
+}
+# Serve straight from the apps' folders, so a local run needs no collectstatic.
+# The Docker image runs collectstatic and turns this off.
+WHITENOISE_USE_FINDERS = env_flag('WHITENOISE_USE_FINDERS', 'True')
 
 
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
+# Nothing in the game sends email yet. Development prints to the console;
+# set EMAIL_BACKEND (and Django's EMAIL_* settings) when it is needed in production.
 
 MAILERS = {
     'default': {
-        'BACKEND': 'django.core.mail.backends.console.EmailBackend',
+        'BACKEND': os.getenv(
+            'EMAIL_BACKEND',
+            'django.core.mail.backends.console.EmailBackend'
+            if DEBUG
+            else 'django.core.mail.backends.smtp.EmailBackend',
+        ),
     },
 }
+
+
+# HTTPS. Turn on with USE_HTTPS=True once the site is served over HTTPS.
+USE_HTTPS = env_flag('USE_HTTPS')
+if USE_HTTPS:
+    SECURE_SSL_REDIRECT = True
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_HSTS_SECONDS = int(os.getenv('SECURE_HSTS_SECONDS', '3600'))
+# Checks a deployment has decided against, e.g. security.W005,security.W021 (HSTS for every
+# subdomain, and the browsers' preload list): choices for whoever owns the real domain.
+SILENCED_SYSTEM_CHECKS = [c.strip() for c in os.getenv('SILENCED_SYSTEM_CHECKS', '').split(',') if c.strip()]
+# Only behind a proxy that sets X-Forwarded-Proto itself (and strips it from clients).
+if env_flag('BEHIND_HTTPS_PROXY'):
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+
 
 SIMPLE_JWT = {
     "ACCESS_TOKEN_LIFETIME": timedelta(minutes=30),
@@ -149,20 +211,136 @@ SIMPLE_JWT = {
     "AUTH_HEADER_TYPES": ("Bearer",),
 }
 
+
+def throttle_rate(name, default):
+    """A rate limit, overridable with THROTTLE_<NAME> (e.g. THROTTLE_GUEST=100/hour for a
+    classroom demo where every phone shares one Wi-Fi address)."""
+    return os.getenv(f'THROTTLE_{name.upper()}', default)
+
+
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": ["users.authentication.PlayerAuthentication"],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
     "EXCEPTION_HANDLER": "kenyastrivia.errors.api_exception_handler",
-    "DEFAULT_THROTTLE_RATES": {"username_check": "30/min"},
+    # How many proxies sit in front of Django. 0 means clients connect directly, so the
+    # client-written X-Forwarded-For header is ignored and cannot dodge the rate limits.
+    "NUM_PROXIES": int(os.getenv("NUM_PROXIES", "0")),
+    # Every endpoint has an overall limit: per IP address without a token, per player with one.
+    # Views with a throttle_scope get that limit as well.
+    # DRF's own classes, except that an IPv6 /64 counts as one address (users/throttles.py).
+    "DEFAULT_THROTTLE_CLASSES": [
+        "users.throttles.AnonThrottle",
+        "users.throttles.UserThrottle",
+        "users.throttles.ScopedThrottle",
+    ],
+    "DEFAULT_THROTTLE_RATES": {
+        name: throttle_rate(name, default)
+        for name, default in {
+            "anon": "60/min",
+            "user": "240/min",  # the app polls 12 to 40 times a minute, as poll_after_ms sets
+            "username_check": "30/min",
+            "signup": "10/hour",
+            "login": "10/min",  # per address and email (users.throttles.LoginThrottle)
+            "token_refresh": "30/min",
+            "logout": "30/min",
+            "guest": "20/hour",
+            "match_create": "30/hour",
+            "match_retry": "20/hour",
+        }.items()
+    },
 }
 
-CACHES = {
-    "default": {
-        "BACKEND": "django.core.cache.backends.db.DatabaseCache",
-        "LOCATION": "cards_cache",
-        "TIMEOUT": 3 * 60 * 60,
+# Failed sign-ins (API and admin), see users/login_guard.py. Only failures count.
+LOGIN_FAILURE_RATE = throttle_rate("login_failures", "5/min")  # per account and address
+LOGIN_ACCOUNT_FAILURE_RATE = throttle_rate("login_account_failures", "30/hour")  # per account
+# Once an account is over its cap, sign-ins from devices not trusted for it share this.
+LOGIN_SLOW_LANE_RATE = throttle_rate("login_slow_lane", "1/min")  # per account
+# The API login, per address across all accounts, so one address cannot try account after
+# account. Trusted devices skip it, so a classroom on one Wi-Fi cannot lock the owner out.
+LOGIN_ADDRESS_FAILURE_RATE = throttle_rate("login_address_failures", "100/hour")
+# The admin login, per address across all accounts, so one address cannot try every staff email.
+ADMIN_LOGIN_ADDRESS_FAILURE_RATE = throttle_rate("admin_login_address_failures", "10/hour")
+
+# The cache holds DRF's rate-limit counters and the worker's circuit breaker; cards live in the
+# cards_roundcard table and failed sign-ins in users_failurecounter. Redis when REDIS_URL is set
+# (docker-compose): one round trip per counter and no table to clean. Otherwise the database
+# cache, which needs `manage.py createcachetable` and about 6 SQL statements per counter.
+REDIS_URL = os.getenv("REDIS_URL", "")
+if REDIS_URL:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": REDIS_URL,
+            "TIMEOUT": 3 * 60 * 60,
+        }
     }
+else:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+            # The historical name: it holds rate-limit counters, the breaker and the heartbeat, never
+            # cards. Kept, because renaming means createcachetable and dropping the old table on
+            # every machine, for no gain.
+            "LOCATION": "cards_cache",
+            "TIMEOUT": 3 * 60 * 60,
+            # Django's default of 300 rows would cull live counters and quietly reset limits.
+            "OPTIONS": {"MAX_ENTRIES": 100_000},
+        }
+    }
+
+# API request bodies larger than this are refused with 413 (kenyastrivia/middleware.py).
+MAX_REQUEST_BODY_BYTES = 64 * 1024
+
+# Where the admin site lives. Change it (e.g. ADMIN_URL=staff-7f3a/) to keep it off the default path.
+ADMIN_URL = os.getenv('ADMIN_URL', 'admin/')
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "handlers": {"console": {"class": "logging.StreamHandler"}},
+    "root": {"handlers": ["console"], "level": os.getenv("LOG_LEVEL", "INFO")},
 }
 
-STAND_IN_DELAY_SECONDS = 2    # pretend the model takes a while
-STAND_IN_FAIL_RATE = 0.0      # try 0.3 to see retries and failures
+# Deployed: errors, warnings (such as an account reaching its sign-in failure cap) and a sample
+# of request traces go to Sentry, where p95 and p99 per endpoint can be watched.
+SENTRY_DSN = os.getenv("SENTRY_DSN", "")
+if SENTRY_DSN:
+    import logging as _logging
+
+    import sentry_sdk
+    from sentry_sdk.integrations.logging import LoggingIntegration
+
+    sentry_sdk.init(
+        dsn=SENTRY_DSN,
+        traces_sample_rate=float(os.getenv("SENTRY_TRACES_SAMPLE_RATE", "0.2")),
+        send_default_pii=False,
+        integrations=[LoggingIntegration(event_level=_logging.WARNING)],
+    )
+
+# Local profiling: django-silk records every SQL statement of every request at /silk/.
+# Never on a server: it stores request bodies. Needs requirements-dev.txt.
+PROFILE_WITH_SILK = DEBUG and env_flag("PROFILE_WITH_SILK")
+if PROFILE_WITH_SILK:
+    INSTALLED_APPS.append("silk")
+    MIDDLEWARE.insert(
+        MIDDLEWARE.index("kenyastrivia.middleware.RequestSizeLimitMiddleware"), "silk.middleware.SilkyMiddleware"
+    )
+
+# The built-in stand-in for the card model (used when MODEL_SERVER_URL is empty).
+STAND_IN_DELAY_SECONDS = float(os.getenv('STAND_IN_DELAY_SECONDS', '2'))  # pretend the model takes a while
+STAND_IN_FAIL_RATE = float(os.getenv('STAND_IN_FAIL_RATE', '0'))  # try 0.3 to see retries and failures
+
+# The card model. Leave MODEL_SERVER_URL empty to use the built-in stand-in.
+MODEL_SERVER_URL = os.getenv('MODEL_SERVER_URL', '')
+MODEL_TIMEOUT_SECONDS = int(os.getenv('MODEL_TIMEOUT_SECONDS', '30'))
+# Shared secret sent to the model service (it must be started with the same SERVICE_TOKEN).
+MODEL_SERVER_TOKEN = os.getenv('MODEL_SERVER_TOKEN', '')
+# Both cards of a round are asked for at once: the model service serves two at a time
+# (its MAX_CONCURRENT). 1 asks for them one after the other.
+MODEL_PARALLEL_REQUESTS = int(os.getenv('MODEL_PARALLEL_REQUESTS', '2'))
+# After a service failure, wait up to this much (doubling, with jitter) before asking again.
+MODEL_RETRY_BACKOFF_SECONDS = float(os.getenv('MODEL_RETRY_BACKOFF_SECONDS', '0.5'))
+# Circuit breaker (generations/breaker.py): after this many service failures in a row, stop
+# calling the model service for the cool-down and fail jobs at once.
+MODEL_BREAKER_FAILURES = int(os.getenv('MODEL_BREAKER_FAILURES', '5'))
+MODEL_BREAKER_COOLDOWN_SECONDS = int(os.getenv('MODEL_BREAKER_COOLDOWN_SECONDS', '30'))

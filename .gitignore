@@ -5,15 +5,20 @@ venv/
 .venv/
 env/
 
-# Secrets and local config (keep .env.example)
+# Secrets and local config (keep the *.example templates)
 .env
 *.env
+.env.*
 !.env.example
+!.env.demo.example
+!compose.env.example
+!postgres.env.example
 
 # Django / local data
 db.sqlite3
 *.log
-staticfiles/
+**/staticfiles/*
+!**/staticfiles/.gitkeep
 media/
 
 # Editors / OS

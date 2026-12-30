@@ -1,0 +1,127 @@
+# The whole system, the same way on every machine:
+#   cp deploy/compose.env.example deploy/compose.env     (then fill in the secrets)
+#   cp deploy/postgres.env.example deploy/postgres.env   (the database superuser's password)
+#   docker compose --env-file deploy/compose.env up --build
+# Then the API is at http://localhost/api/v1/, the admin at http://localhost/<ADMIN_URL>,
+# and `docker compose ps` shows whether the API's /health/ check passes. /health/ answers only
+# from inside the API container (Caddy refuses it from outside):
+#   docker compose exec api python -c "import urllib.request; print(urllib.request.urlopen('http://localhost:8000/health/').read().decode())"
+#
+# Two networks: "edge" (the proxy and the API; also lets the API and worker reach Sentry) and
+# "private" (internal: no internet, nothing published). PostgreSQL, Redis and the card
+# service sit on "private" only, so port 8000 cannot be reached from outside.
+#
+# Each container holds only the secrets it uses (v5 analysis, issue 4). The API, the worker and
+# the migrate step read deploy/compose.env. The database reads deploy/postgres.env (its
+# superuser password) and the three values its init script needs. The card service gets its
+# token, Caddy its site address. Those values come from deploy/compose.env through --env-file.
+name: kenyas-trivia
+
+x-backend: &backend
+  build: ./kenyastrivia
+  env_file: deploy/compose.env
+  environment:
+    DB_HOST: db
+    DB_PORT: "5432"
+    REDIS_URL: redis://redis:6379/0
+    MODEL_SERVER_URL: http://model:8000
+    NUM_PROXIES: "1"            # exactly one proxy (Caddy) in front: see deploy/README.md
+  restart: unless-stopped
+
+services:
+  db:
+    image: postgres:16
+    env_file: deploy/postgres.env   # POSTGRES_PASSWORD, and nothing else
+    environment:                    # what deploy/postgres-init/01-app-role.sh needs
+      DB_NAME: ${DB_NAME:?run docker compose with --env-file deploy/compose.env}
+      DB_USER: ${DB_USER:?run docker compose with --env-file deploy/compose.env}
+      DB_PASSWORD: ${DB_PASSWORD:?run docker compose with --env-file deploy/compose.env}
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "pg_stat_statements.track=all"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/postgres-init:/docker-entrypoint-initdb.d:ro   # creates the app's own role, once
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [private]
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [private]
+    restart: unless-stopped
+
+  migrate:
+    <<: *backend
+    command: ["python", "manage.py", "migrate", "--noinput"]
+    depends_on:
+      db: {condition: service_healthy}
+    restart: "no"
+    networks: [private]
+
+  api:
+    <<: *backend
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/', timeout=5)"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+    networks: [edge, private]
+
+  worker:
+    <<: *backend
+    command: ["python", "manage.py", "run_generation_worker"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+      model: {condition: service_started}
+    deploy:
+      replicas: 2               # skip_locked: two workers never take the same job
+    networks: [edge, private]
+
+  model:
+    build: ../kenyas-trivia-model   # the model repository, checked out beside this one
+    environment:                    # its token and checkpoint only: no SECRET_KEY, no database
+      # The service's SERVICE_TOKEN is the backend's MODEL_SERVER_TOKEN: one value, set once.
+      SERVICE_TOKEN: ${MODEL_SERVER_TOKEN:?run docker compose with --env-file deploy/compose.env}
+      CKPT: ${CKPT:-/app/model/best_cards_fp16.pt}
+    entrypoint: ["uvicorn", "service.app:app", "--host", "0.0.0.0", "--port", "8000"]
+    networks: [private]           # no published port
+    restart: unless-stopped
+
+  proxy:
+    image: caddy:2
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+    depends_on:
+      api: {condition: service_healthy}
+    networks: [edge]
+    restart: unless-stopped
+
+networks:
+  edge: {}
+  private:
+    internal: true
+
+volumes:
+  pgdata: {}
+  redisdata: {}
+  caddydata: {}

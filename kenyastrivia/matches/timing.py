@@ -1,7 +1,8 @@
 from datetime import timedelta
 
 TURN_SECONDS = 55
-GRACE = timedelta(seconds=10)
+GRACE = timedelta(seconds=10)  # for a submission on a slow network
+BONUS_GRACE = timedelta(seconds=3)  # for the early-finish bonus: network delay only
 RETRY_WINDOW = timedelta(minutes=2)
 SETUP_TIMEOUT = timedelta(minutes=1)
 
@@ -21,3 +22,8 @@ def turn_is_overdue(started_at, now):
 
 def setup_is_expired(last_activity, now):
     return now - last_activity > SETUP_TIMEOUT
+
+
+def early_finish_possible(started_at, now):
+    """Could the turn really have ended early? Allows a few seconds for the network."""
+    return now - started_at <= timedelta(seconds=TURN_SECONDS) + BONUS_GRACE

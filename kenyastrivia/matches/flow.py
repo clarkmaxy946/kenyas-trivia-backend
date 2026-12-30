@@ -6,10 +6,10 @@ from .models import ROUND_1, ROUND_2, TIEBREAKER
 
 @dataclass(frozen=True)
 class Step:
-    kind: str                                # "turn" or "finished"
-    position: Optional[int] = None           # which team plays (1 or 2)
+    kind: str  # "turn" or "finished"
+    position: Optional[int] = None  # which team plays (1 or 2)
     round_number: Optional[int] = None
-    winner_position: Optional[int] = None    # None on a finished step means a draw
+    winner_position: Optional[int] = None  # None on a finished step means a draw
 
 
 def next_step(closed, totals, tiebreaker_points=None):

@@ -1,0 +1,73 @@
+{
+  "matches": 30,
+  "duration_s": 180,
+  "endpoints": {
+    "create_match": {
+      "requests": 30,
+      "p50_ms": 204.7,
+      "p95_ms": 466.6,
+      "p99_ms": 612.1,
+      "max_ms": 624.7,
+      "mean_ms": 228.6,
+      "statuses": {
+        "201": 30
+      }
+    },
+    "guest": {
+      "requests": 30,
+      "p50_ms": 158.8,
+      "p95_ms": 324.8,
+      "p99_ms": 351.7,
+      "max_ms": 353.3,
+      "mean_ms": 177.8,
+      "statuses": {
+        "201": 30
+      }
+    },
+    "poll": {
+      "requests": 2868,
+      "p50_ms": 254.2,
+      "p95_ms": 503.1,
+      "p99_ms": 989.5,
+      "max_ms": 2022.1,
+      "mean_ms": 288.1,
+      "statuses": {
+        "200": 2868
+      }
+    },
+    "start_turn": {
+      "requests": 101,
+      "p50_ms": 259.3,
+      "p95_ms": 606.8,
+      "p99_ms": 830.2,
+      "max_ms": 882.2,
+      "mean_ms": 295.2,
+      "statuses": {
+        "201": 101
+      }
+    },
+    "submit_turn": {
+      "requests": 75,
+      "p50_ms": 263.2,
+      "p95_ms": 694.7,
+      "p99_ms": 846.4,
+      "max_ms": 879.9,
+      "mean_ms": 326.8,
+      "statuses": {
+        "200": 75
+      }
+    },
+    "team_names": {
+      "requests": 30,
+      "p50_ms": 227.2,
+      "p95_ms": 352.0,
+      "p99_ms": 370.4,
+      "max_ms": 375.4,
+      "mean_ms": 239.4,
+      "statuses": {
+        "200": 30
+      }
+    }
+  },
+  "requests_per_second": 17.4
+}

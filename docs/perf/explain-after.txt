@@ -1,0 +1,79 @@
+EXPLAIN ANALYZE on 10129 matches and 100257 jobs
+
+=== login: the account for an email
+SELECT "users_user"."id", "users_user"."password", "users_user"."last_login", "users_user"."is_superuser", "users_user"."first_name", "users_user"."last_name", "users_user"."is_staff", "users_user"."is_active", "users_user"."date_joined", "users_user"."email", "users_user"."username", "users_user"."google_id" FROM "users_user" WHERE "users_user"."email" = player4242@example.com
+
+Index Scan using users_user_email_243f6e77_like on users_user  (cost=0.29..8.30 rows=1 width=580) (actual time=0.032..0.033 rows=1.00 loops=1)
+  Index Cond: ((email)::text = 'player4242@example.com'::text)
+  Index Searches: 1
+  Buffers: shared hit=3
+Planning:
+  Buffers: shared hit=146
+Planning Time: 7.750 ms
+Execution Time: 0.050 ms
+
+=== sign-up and username check: is the name taken
+SELECT "users_user"."id", "users_user"."password", "users_user"."last_login", "users_user"."is_superuser", "users_user"."first_name", "users_user"."last_name", "users_user"."is_staff", "users_user"."is_active", "users_user"."date_joined", "users_user"."email", "users_user"."username", "users_user"."google_id", LOWER("users_user"."username") AS "username_lower" FROM "users_user" WHERE LOWER("users_user"."username") = player_4242
+
+Index Scan using unique_username_ci on users_user  (cost=0.29..8.30 rows=1 width=612) (actual time=0.062..0.064 rows=1.00 loops=1)
+  Index Cond: (lower((username)::text) = 'player_4242'::text)
+  Index Searches: 1
+  Buffers: shared hit=3
+Planning:
+  Buffers: shared hit=3
+Planning Time: 0.247 ms
+Execution Time: 0.092 ms
+
+=== worker: the oldest pending job
+SELECT "generations_generationjob"."id", "generations_generationjob"."match_id", "generations_generationjob"."round_number", "generations_generationjob"."status", "generations_generationjob"."created_at", "generations_generationjob"."queued_at", "generations_generationjob"."started_at", "generations_generationjob"."finished_at" FROM "generations_generationjob" WHERE "generations_generationjob"."status" = pending ORDER BY "generations_generationjob"."created_at" ASC LIMIT 1 FOR UPDATE SKIP LOCKED
+
+Limit  (cost=0.14..4.80 rows=1 width=73) (actual time=0.073..0.075 rows=1.00 loops=1)
+  Buffers: shared hit=3
+  ->  LockRows  (cost=0.14..46.79 rows=10 width=73) (actual time=0.072..0.072 rows=1.00 loops=1)
+        Buffers: shared hit=3
+        ->  Index Scan using job_pending_oldest_first on generations_generationjob  (cost=0.14..46.69 rows=10 width=73) (actual time=0.032..0.032 rows=1.00 loops=1)
+              Filter: ((status)::text = 'pending'::text)
+              Index Searches: 1
+              Buffers: shared hit=2
+Planning:
+  Buffers: shared hit=53
+Planning Time: 0.637 ms
+Execution Time: 0.146 ms
+
+=== cleanup: unfinished matches nobody has touched for 3 hours
+SELECT "matches_match"."id", "matches_match"."user_id", "matches_match"."guest_id", "matches_match"."status", "matches_match"."winner_id", "matches_match"."is_draw", "matches_match"."finish_reason", "matches_match"."created_at", "matches_match"."updated_at", "matches_match"."last_seen", "matches_match"."finished_at" FROM "matches_match" WHERE ("matches_match"."last_seen" < 2026-12-01 19:19:22.480927+00:00 AND "matches_match"."status" IN (setting_up, waiting_for_cards, in_progress, setup_failed, abandoned))
+
+Bitmap Heap Scan on matches_match  (cost=47.73..360.69 rows=2985 width=91) (actual time=0.338..2.976 rows=2894.00 loops=1)
+  Recheck Cond: (((status)::text = ANY ('{setting_up,waiting_for_cards,in_progress,setup_failed,abandoned}'::text[])) AND (last_seen < '2026-12-01 19:19:22.480927+00'::timestamp with time zone))
+  Heap Blocks: exact=143
+  Buffers: shared hit=149
+  ->  Bitmap Index Scan on match_status_last_seen  (cost=0.00..46.98 rows=2985 width=0) (actual time=0.237..0.237 rows=2894.00 loops=1)
+        Index Cond: (((status)::text = ANY ('{setting_up,waiting_for_cards,in_progress,setup_failed,abandoned}'::text[])) AND (last_seen < '2026-12-01 19:19:22.480927+00'::timestamp with time zone))
+        Index Searches: 2
+        Buffers: shared hit=6
+Planning:
+  Buffers: shared hit=71
+Planning Time: 0.489 ms
+Execution Time: 3.193 ms
+
+=== resume: a player's recent unfinished matches
+SELECT "matches_match"."id", "matches_match"."user_id", "matches_match"."guest_id", "matches_match"."status", "matches_match"."winner_id", "matches_match"."is_draw", "matches_match"."finish_reason", "matches_match"."created_at", "matches_match"."updated_at", "matches_match"."last_seen", "matches_match"."finished_at" FROM "matches_match" WHERE ("matches_match"."last_seen" >= 2026-12-01 19:19:22.480927+00:00 AND "matches_match"."status" IN (setting_up, in_progress)) ORDER BY "matches_match"."last_seen" DESC LIMIT 5
+
+Limit  (cost=58.32..58.33 rows=5 width=91) (actual time=0.386..0.388 rows=5.00 loops=1)
+  Buffers: shared hit=123
+  ->  Sort  (cost=58.32..58.35 rows=15 width=91) (actual time=0.384..0.386 rows=5.00 loops=1)
+        Sort Key: last_seen DESC
+        Sort Method: top-N heapsort  Memory: 26kB
+        Buffers: shared hit=123
+        ->  Bitmap Heap Scan on matches_match  (cost=8.71..58.07 rows=15 width=91) (actual time=0.108..0.260 rows=129.00 loops=1)
+              Recheck Cond: (((status)::text = ANY ('{setting_up,in_progress}'::text[])) AND (last_seen >= '2026-12-01 19:19:22.480927+00'::timestamp with time zone))
+              Heap Blocks: exact=118
+              Buffers: shared hit=120
+              ->  Bitmap Index Scan on match_status_last_seen  (cost=0.00..8.71 rows=15 width=0) (actual time=0.062..0.063 rows=129.00 loops=1)
+                    Index Cond: (((status)::text = ANY ('{setting_up,in_progress}'::text[])) AND (last_seen >= '2026-12-01 19:19:22.480927+00'::timestamp with time zone))
+                    Index Searches: 1
+                    Buffers: shared hit=2
+Planning:
+  Buffers: shared hit=8
+Planning Time: 0.271 ms
+Execution Time: 0.423 ms

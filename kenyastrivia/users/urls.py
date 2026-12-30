@@ -1,7 +1,13 @@
 from django.urls import path
 
 from .views import (
-    GuestView, LoginView, LogoutView, ProfileView, RefreshView, SignUpView, UsernameAvailableView,
+    GuestView,
+    LoginView,
+    LogoutView,
+    ProfileView,
+    RefreshView,
+    SignUpView,
+    UsernameAvailableView,
 )
 
 urlpatterns = [

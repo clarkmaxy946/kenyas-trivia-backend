@@ -1,4 +1,5 @@
-from datetime import datetime, timedelta, timezone as dt_timezone
+from datetime import datetime, timedelta
+from datetime import timezone as dt_timezone
 from types import SimpleNamespace
 
 from django.test import SimpleTestCase
@@ -101,7 +102,7 @@ class TimingTests(SimpleTestCase):
 
 class StateTests(SimpleTestCase):
     def make(self, status):
-        return SimpleNamespace(status=status, finished_at=None, save=lambda: None)
+        return SimpleNamespace(status=status, finished_at=None, save=lambda **kwargs: None)
 
     def test_allowed_move(self):
         match = self.make("setting_up")

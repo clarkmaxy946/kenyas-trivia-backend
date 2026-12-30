@@ -1,0 +1,10 @@
+# Never copy secrets, local state or bytecode into the image.
+.env
+*.env
+.env.*
+!.env.example
+!.env.demo.example
+__pycache__/
+*.pyc
+staticfiles/
+*.log

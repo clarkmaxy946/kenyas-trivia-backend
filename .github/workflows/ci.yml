@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: trivia
+          POSTGRES_PASSWORD: trivia
+          POSTGRES_DB: kenyas_trivia
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U trivia" --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DB_NAME: kenyas_trivia
+      DB_USER: trivia            # CI's throwaway database: it may create the test database
+      DB_PASSWORD: trivia
+      DB_HOST: localhost
+      DB_PORT: "5432"
+      DEBUG: "False"
+      ALLOWED_HOSTS: localhost,127.0.0.1
+    defaults:
+      run:
+        working-directory: kenyastrivia
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: kenyastrivia/requirements*.txt
+
+      - name: Install the pinned requirements
+        run: python -m pip install -r requirements.txt ruff==0.17.6
+
+      - name: A throwaway secret key, made for this run (never the real one)
+        run: echo "SECRET_KEY=$(python -c 'import secrets; print(secrets.token_urlsafe(60))')" >> "$GITHUB_ENV"
+
+      - name: Lint
+        run: ruff check .. --config ../ruff.toml
+
+      - name: Formatting (what ruff.toml and pre-commit promise)
+        run: ruff format --check .. --config ../ruff.toml
+
+      - name: Every model change has its migration
+        run: python manage.py makemigrations --check --dry-run
+
+      - name: Deployment checks with the demo profile (DEBUG off, HTTPS on)
+        env:
+          USE_HTTPS: "True"
+          SECURE_HSTS_SECONDS: "31536000"
+          # HSTS for every subdomain and the preload list are decisions for the real domain.
+          SILENCED_SYSTEM_CHECKS: security.W005,security.W021
+        run: python manage.py check --deploy --fail-level WARNING
+
+      - name: Tests against PostgreSQL (the race tests need a real database)
+        run: python manage.py test --noinput
+
+      - name: The tests again, with Redis as the cache (as docker-compose runs it)
+        env:
+          REDIS_URL: redis://localhost:6379/0
+        run: python manage.py test --noinput
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The API image builds
+        run: docker build -t kenyas-trivia-api kenyastrivia
+
+      - name: Each compose container holds only the secrets it uses
+        run: |
+          cp deploy/compose.env.example deploy/compose.env
+          cp deploy/postgres.env.example deploy/postgres.env
+          mkdir -p ../kenyas-trivia-model   # the card service's build folder; config only reads the path
+          docker compose --env-file deploy/compose.env config --format json | python3 deploy/check_compose_secrets.py

@@ -1,0 +1,16 @@
+# The one reverse proxy in front of the API (so NUM_PROXIES=1). With a real domain in
+# SITE_ADDRESS, Caddy gets and renews an HTTPS certificate by itself.
+# Caddy sets X-Forwarded-For to the address that really connected, replacing whatever the
+# client sent, so a fake header cannot dodge the rate limits.
+{$SITE_ADDRESS::80} {
+	encode gzip
+	request_body {
+		max_size 64KB
+	}
+	# /health/ is for docker-compose's own check, which calls the API container directly.
+	# From outside it would show the queue and the worker's state (v5 analysis, issue 11).
+	handle /health* {
+		respond 404
+	}
+	reverse_proxy api:8000
+}

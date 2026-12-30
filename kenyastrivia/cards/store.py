@@ -1,40 +1,39 @@
-from django.core.cache import cache
+"""Where accepted cards are kept: the RoundCard table, one row per team per round."""
 
+from .models import RoundCard
 from .rules import normalize
 
-CARD_TTL = 3 * 60 * 60  # 3 hours
-
-
-def _card_key(match_id, round_number, position):
-    return f"card:{match_id}:{round_number}:{position}"
-
-
-def _words_key(match_id):
-    return f"words:{match_id}"
+POSITIONS = (1, 2)
 
 
 def put_card(match_id, round_number, position, card):
-    cache.set(_card_key(match_id, round_number, position), card, CARD_TTL)
+    """Store a card. A card already stored for that slot is kept (cards are never replaced)."""
+    RoundCard.objects.get_or_create(
+        match_id=match_id, round_number=round_number, position=position, defaults={"words": card}
+    )
 
 
 def get_card(match_id, round_number, position):
-    return cache.get(_card_key(match_id, round_number, position))
+    return (
+        RoundCard.objects.filter(match_id=match_id, round_number=round_number, position=position)
+        .values_list("words", flat=True)
+        .first()
+    )
 
 
 def round_is_ready(match_id, round_number):
-    return all(get_card(match_id, round_number, p) is not None for p in (1, 2))
+    stored = RoundCard.objects.filter(match_id=match_id, round_number=round_number).count()
+    return stored == len(POSITIONS)
 
 
 def used_words(match_id):
-    return set(cache.get(_words_key(match_id), []))
-
-
-def remember_words(match_id, card):
-    words = used_words(match_id) | {normalize(entry["word"]) for entry in card}
-    cache.set(_words_key(match_id), sorted(words), CARD_TTL)
+    """The normalised words of every card stored for this match."""
+    words = set()
+    for card in RoundCard.objects.filter(match_id=match_id).values_list("words", flat=True):
+        words.update(normalize(entry["word"]) for entry in card)
+    return words
 
 
 def forget_match(match_id):
-    keys = [_words_key(match_id)]
-    keys += [_card_key(match_id, r, p) for r in (1, 2, 3) for p in (1, 2)]
-    cache.delete_many(keys)
+    """A finished or abandoned match no longer needs its cards."""
+    RoundCard.objects.filter(match_id=match_id).delete()
