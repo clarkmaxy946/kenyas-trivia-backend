@@ -43,7 +43,13 @@ ALLOWED_HOSTS = [
 ]
 
 # This machine only: the loopback names and the Android emulator's address for it.
-LOCAL_ONLY_HOSTS = {'localhost', '127.0.0.1', '[::1]', '::1', '10.0.2.2',}
+LOCAL_ONLY_HOSTS = {
+    'localhost',
+    '127.0.0.1',
+    '[::1]',
+    '::1',
+    '10.0.2.2',
+}
 if DEBUG and not set(ALLOWED_HOSTS) <= LOCAL_ONLY_HOSTS:
     # DEBUG shows stack traces and every URL (a moved admin path too) to whoever can connect.
     raise ImproperlyConfigured(
