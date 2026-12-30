@@ -12,7 +12,7 @@ from cards import store
 from cards.service import accept_card, match_takes_cards
 
 from . import breaker
-from .model_client import ModelUnavailable, close_connections, request_cards
+from .model_client import ModelBusy, ModelUnavailable, close_connections, request_cards
 from .models import GenerationJob, GenerationLog, JobStatus, LogOutcome
 
 MAX_ATTEMPTS = 3  # per card
@@ -141,6 +141,15 @@ def _backoff(attempt):
     return random.uniform(0, min(base * 2 ** (attempt - 1), MAX_BACKOFF_SECONDS)) if base else 0
 
 
+def busy_limit():
+    """Seconds a card may go on waiting for a busy model service.
+
+    It leaves time for one full request within MAX_ATTEMPTS timeouts. Even a card that waits this
+    long and then has every attempt time out ends well before stuck_after().
+    """
+    return (MAX_ATTEMPTS - 1) * getattr(settings, "MODEL_TIMEOUT_SECONDS", 30)
+
+
 class _MatchGone(Exception):
     """The match ended while its cards were being made."""
 
@@ -151,11 +160,17 @@ def _fill(job, position):
     A card the checks rejected is asked for again at once: the service did not fail. A
     service failure waits a little first (_backoff), and one that waiting cannot fix (a wrong
     token, a wrong address) stops at once. While the breaker is open nothing is called.
+
+    A busy service has not failed: the card waits its turn, for up to busy_limit(), without
+    using up a try or counting against the breaker.
     """
     match_id = job.match_id
-    for attempt in range(1, MAX_ATTEMPTS + 1):
-        if attempt > 1 and not _match_still_needs_cards(match_id):
+    busy_until = time.monotonic() + busy_limit()
+    attempt, asked = 1, False
+    while attempt <= MAX_ATTEMPTS:
+        if asked and not _match_still_needs_cards(match_id):
             raise _MatchGone()
+        asked = True
         if not breaker.allow_call():
             _log(
                 job,
@@ -167,6 +182,14 @@ def _fill(job, position):
             return False
         try:
             cards = request_cards(1, lobby_id=str(match_id))
+        except ModelBusy as exc:
+            if time.monotonic() < busy_until:
+                breaker.release_trial()
+                time.sleep(exc.retry_after + random.uniform(0, 0.5))  # so waiting cards do not ask in step
+                continue
+            breaker.record_failure()  # busy for this long without a break: something is wrong with it
+            _log(job, position, attempt, LogOutcome.MODEL_ERROR, f"{exc} Gave up after {busy_limit()} s.")
+            return False
         except ModelUnavailable as exc:
             breaker.record_failure()
             _log(job, position, attempt, LogOutcome.MODEL_ERROR, str(exc))
@@ -174,6 +197,7 @@ def _fill(job, position):
                 return False
             if attempt < MAX_ATTEMPTS:
                 time.sleep(_backoff(attempt))
+            attempt += 1
             continue
         breaker.record_success()
         problems = (
@@ -182,6 +206,7 @@ def _fill(job, position):
         _log(job, position, attempt, LogOutcome.REJECTED if problems else LogOutcome.ACCEPTED, problems)
         if not problems:
             return True
+        attempt += 1
     return False
 
 

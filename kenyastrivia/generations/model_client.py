@@ -22,6 +22,29 @@ class ModelUnavailable(Exception):
         self.retryable = retryable
 
 
+class ModelBusy(ModelUnavailable):
+    """The model server is working, but is making as many cards as it can right now.
+
+    It says so with a 503 and a Retry-After header, before doing any work. A 503 without that
+    header (a proxy whose server is down, say) stays an ordinary ModelUnavailable.
+    """
+
+    def __init__(self, message, retry_after):
+        super().__init__(message)
+        self.retry_after = retry_after  # seconds
+
+
+MAX_RETRY_AFTER_SECONDS = 10
+
+
+def _seconds(retry_after):
+    """The Retry-After header as seconds. It may also hold a date, which the card service never sends."""
+    try:
+        return min(max(int(retry_after), 0), MAX_RETRY_AFTER_SECONDS)
+    except ValueError:
+        return 1
+
+
 # One kept-alive connection per worker thread to the model service, instead of a new TCP
 # connection for every card.
 _local = threading.local()
@@ -69,7 +92,7 @@ def close_connections():
 
 
 def _post(base_url, body, headers, timeout):
-    """POST /generate_card on the kept-alive connection. Returns (status, raw body).
+    """POST /generate_card on the kept-alive connection. Returns (status, Retry-After, raw body).
 
     A kept-alive connection the server has meanwhile closed fails at once on reuse; that one
     case is sent again on a fresh connection and does not count as an attempt."""
@@ -79,7 +102,7 @@ def _post(base_url, body, headers, timeout):
         try:
             conn.request("POST", prefix + "/generate_card", body=body, headers=headers)
             response = conn.getresponse()
-            return response.status, response.read()
+            return response.status, response.getheader("Retry-After"), response.read()
         except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError) as exc:
             _drop_connection()
             if fresh or not reused:
@@ -96,7 +119,9 @@ def _request_card(base_url, lobby_id):
     if token:
         headers["Authorization"] = f"Bearer {token}"
     timeout = getattr(settings, "MODEL_TIMEOUT_SECONDS", 30)
-    status, raw = _post(base_url, body, headers, timeout)
+    status, retry_after, raw = _post(base_url, body, headers, timeout)
+    if status == 503 and retry_after is not None:
+        raise ModelBusy("The model server is busy with other cards.", _seconds(retry_after))
     if status != 200:
         retryable = status >= 500 or status == 429
         raise ModelUnavailable(f"The model server answered with HTTP {status}.", retryable=retryable)

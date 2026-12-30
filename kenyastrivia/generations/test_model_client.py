@@ -4,13 +4,13 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from django.test import SimpleTestCase, override_settings
 
-from .model_client import ModelUnavailable, request_cards
+from .model_client import ModelBusy, ModelUnavailable, request_cards
 
 HINT = "A short hint that is long enough to pass."
 CARD = {"words": [{"word": f"Word {i}", "alias": f"clue{i}", "hint": HINT, "extra": 1} for i in range(10)]}
 
 
-def serve(status=200, body=None, delay=0):
+def serve(status=200, body=None, delay=0, headers=None):
     seen = []
     auth = []
 
@@ -26,6 +26,8 @@ def serve(status=200, body=None, delay=0):
             data = body if isinstance(body, bytes) else json.dumps(CARD if body is None else body).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
             self.end_headers()
             try:
                 self.wfile.write(data)
@@ -84,6 +86,22 @@ class ModelClientTests(SimpleTestCase):
         self.addCleanup(server.shutdown)
         with self.assertRaises(ModelUnavailable):
             self.call(url)
+
+    def test_only_a_503_that_says_when_to_come_back_is_busy(self):
+        for headers, wait in (({"Retry-After": "1"}, 1), ({"Retry-After": "600"}, 10), ({"Retry-After": "soon"}, 1)):
+            server, _, url = serve(status=503, body={"detail": "Busy."}, headers=headers)
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            with self.subTest(headers=headers), self.assertRaises(ModelBusy) as caught:
+                self.call(url)
+            self.assertEqual(caught.exception.retry_after, wait)
+
+        server, _, url = serve(status=503, body={"detail": "x"})  # a proxy whose server is down
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with self.assertRaises(ModelUnavailable) as caught:
+            self.call(url)
+        self.assertNotIsInstance(caught.exception, ModelBusy)
 
     def test_invalid_json_becomes_model_unavailable(self):
         server, _, url = serve(body=b"not json")

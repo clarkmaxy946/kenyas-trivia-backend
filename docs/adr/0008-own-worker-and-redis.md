@@ -13,6 +13,8 @@ number of workers can run; docker-compose starts two). The worker now:
 - has a circuit breaker (`generations/breaker.py`): after 5 service failures in a row it stops
   calling for 30 s and fails jobs at once, so phones show `cards_failed` within seconds, then lets
   one trial call through. Its state is in the cache, so all workers share it;
+- waits when the card service answers "busy" (503 with `Retry-After`), for up to two model
+  timeouts per card, without using up a try or counting a failure;
 - writes a heartbeat every 30 s that `/health/` reports, and warns when a job has waited over a
   minute.
 

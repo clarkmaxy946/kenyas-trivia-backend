@@ -95,7 +95,8 @@ The worker runs `cleanup_old_data` every 10 minutes (`--cleanup-every`; 0 turns 
 matches, stale matches, expired guest sessions, old jobs, expired login tokens, expired sign-in
 counters and expired rate-limit rows. Without a worker, run `python manage.py cleanup_old_data` on
 a schedule. If the card service keeps failing, the worker stops calling it for 30 seconds and
-fails waiting jobs at once, so the app shows `cards_failed` instead of waiting minutes.
+fails waiting jobs at once, so the app shows `cards_failed` instead of waiting minutes. A card
+service that answers "busy" (503 with `Retry-After`) has not failed: the worker waits its turn.
 
 ## Quality checks
 

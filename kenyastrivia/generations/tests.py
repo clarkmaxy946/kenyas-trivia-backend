@@ -21,7 +21,7 @@ from .jobs import (
     round_has_failed,
     run_job,
 )
-from .model_client import ModelUnavailable
+from .model_client import ModelBusy, ModelUnavailable
 from .models import GenerationJob, GenerationLog, JobStatus
 
 HINT = "A short hint that is long enough to pass."
@@ -304,6 +304,49 @@ class BreakerTests(TestCase):
         wrong_token = ModelUnavailable("The model server answered with HTTP 401.", retryable=False)
         job, fake = self.run_new_job([wrong_token, wrong_token])
         self.assertEqual((job.status, fake.call_count), (JobStatus.FAILED, 2))  # one try per card
+
+    def test_a_busy_service_is_waited_for_and_is_not_a_failure(self):
+        from . import breaker
+
+        busy = ModelBusy("busy", retry_after=1)
+        with patch("generations.jobs.time.sleep") as sleep:
+            # Twice as many busy answers as the breaker's limit, and more than a card's tries.
+            job, fake = self.run_new_job([busy] * 6 + [one(good_card("a")), busy, one(good_card("b"))])
+        self.assertEqual((job.status, fake.call_count), (JobStatus.SUCCEEDED, 9))
+        self.assertFalse(breaker.is_open())
+        self.assertFalse(GenerationLog.objects.filter(job=job, outcome="model_error").exists())
+        waits = [c.args[0] for c in sleep.call_args_list]
+        self.assertEqual(len(waits), 7)
+        self.assertTrue(all(1 <= w <= 1.5 for w in waits), waits)  # what Retry-After asked for, and a little more
+
+    @override_settings(MODEL_TIMEOUT_SECONDS=0)  # no time left to wait
+    def test_a_service_that_stays_busy_too_long_counts_as_one_failure(self):
+        from . import breaker
+
+        job, fake = self.run_new_job([ModelBusy("busy", retry_after=1)] * 2)
+        self.assertEqual((job.status, fake.call_count), (JobStatus.FAILED, 2))  # one ask per card
+        self.assertEqual(cache.get(breaker.FAILURES_KEY), 2)
+
+    def test_a_busy_answer_to_the_trial_call_leaves_room_for_another(self):
+        from . import breaker
+
+        self.run_new_job([ModelUnavailable("refused")] * 3)
+        self.assertTrue(breaker.is_open())
+        later = breaker.time.time() + 31
+        with patch("generations.breaker.time.time", return_value=later), patch("generations.jobs.time.sleep"):
+            answers = [ModelBusy("busy", retry_after=1), one(good_card("a")), one(good_card("b"))]
+            job, fake = self.run_new_job(answers)
+        self.assertEqual((job.status, fake.call_count), (JobStatus.SUCCEEDED, 3))
+        self.assertFalse(breaker.is_open())
+
+    def test_a_match_that_ends_while_its_card_waits_stops_asking(self):
+        def busy_and_the_match_ends(*args, **kwargs):
+            Match.objects.update(status="abandoned")
+            raise ModelBusy("busy", retry_after=1)
+
+        with patch("generations.jobs.time.sleep"):
+            job, fake = self.run_new_job(busy_and_the_match_ends)
+        self.assertEqual((job.status, fake.call_count), (JobStatus.CANCELLED, 1))
 
     @override_settings(MODEL_RETRY_BACKOFF_SECONDS=0.5, MODEL_BREAKER_FAILURES=1000)
     def test_retries_after_a_service_failure_back_off_with_jitter(self):

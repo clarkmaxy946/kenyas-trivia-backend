@@ -1,7 +1,7 @@
 """A circuit breaker for the model service, shared by every worker through the cache.
 
 After MODEL_BREAKER_FAILURES service failures in a row (timeouts, refused connections,
-5xx answers; not cards the checks rejected), the breaker opens: for
+5xx answers; not cards the checks rejected, nor "busy" answers), the breaker opens: for
 MODEL_BREAKER_COOLDOWN_SECONDS nobody calls the service, and jobs fail at once, so waiting
 matches show cards_failed within seconds instead of after the 4-minute deadline. Then one
 trial call is let through. If it works the breaker closes, if not it opens again.
@@ -50,6 +50,11 @@ def record_failure():
         cache.set(OPEN_UNTIL_KEY, time.time() + _cooldown(), timeout=10 * _cooldown())
         cache.delete(TRIAL_KEY)
     return failures
+
+
+def release_trial():
+    """The trial call was answered "busy": that settles nothing, so the next caller may try again."""
+    cache.delete(TRIAL_KEY)
 
 
 def is_open():
